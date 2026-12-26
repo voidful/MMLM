@@ -4,7 +4,10 @@ MMLM is an experimental speech and text model. The conversation trainer
 pairs a listener's audio and aligned text with the machine's aligned reply,
 codec IDs and speaker embedding. The earlier `<audio>` and `<image>`
 notation was a sketch. The conversation loader has no image input or
-inline tag parser.
+inline tag parser. To avoid silently dropping an image, the manifest check
+rejects non-empty `image`, `images`, `image_path`, `image_paths` and
+`image_url` fields with the line number. Empty placeholders such as
+`"images": []` and metadata such as `"id": "42"` are allowed.
 
 ## Try one conversation locally
 

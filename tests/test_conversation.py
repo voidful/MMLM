@@ -59,6 +59,18 @@ class ConversationInputTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "empty manifest"):
             list(read_manifest(self.path))
 
+    def test_image_input_is_not_silently_ignored(self):
+        for field in ("image", "images", "image_path", "image_paths", "image_url"):
+            with self.subTest(field=field):
+                self.row[field] = ["圖.jpg"] if field.endswith("s") else "圖.jpg"
+                with self.assertRaisesRegex(ValueError, f"conversation.jsonl:2: {field}: image input"):
+                    self.read()
+                del self.row[field]
+
+    def test_empty_image_placeholders_and_metadata(self):
+        self.row.update(id="42", images=[], image=None, image_path="")
+        self.assertEqual(self.read()["id"], "42")
+
 
 if __name__ == "__main__":
     unittest.main()

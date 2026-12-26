@@ -25,6 +25,9 @@ def validate_record(row, directory):
     """Validate a local row and resolve paths relative to its JSONL file."""
     if not isinstance(row, dict):
         raise ValueError("expected a JSON object")
+    for field in ("image", "images", "image_path", "image_paths", "image_url"):
+        if row.get(field) not in (None, "", []):
+            raise ValueError(f"{field}: image input is not supported by the conversation trainer")
     texts = row.get("text_with_pad")
     if not isinstance(texts, list) or len(texts) != 2 or not all(
         isinstance(text, str) and text.strip() for text in texts
