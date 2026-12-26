@@ -8,6 +8,7 @@ import torch.nn.functional as F
 from transformers import PreTrainedModel, PretrainedConfig
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
+from mmlm.conversation import CODEBOOK_SIZE, NUM_HEADS, SPEAKER_DIM
 from mmlm.listener import ListenFeatureExtractor
 from mmlm.common import initialize_language_model, FocalLoss
 from mmlm.utility import (
@@ -26,9 +27,9 @@ class MMLMConfig(PretrainedConfig):
     def __init__(
             self,
             lm_model_name="voidful/SmolLM2-360M-Instruct-Whisper",
-            num_heads=8,
-            codebook_size=2048,
-            speaker_emb_dim=192,
+            num_heads=NUM_HEADS,
+            codebook_size=CODEBOOK_SIZE,
+            speaker_emb_dim=SPEAKER_DIM,
             step_duration=0.08,
             sampling_rate=24000,
             queue_duration=3600,

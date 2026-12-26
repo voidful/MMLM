@@ -1,20 +1,50 @@
-import os
+"""Conversation training with a standard-library-only manifest check."""
+import argparse
 import logging
+import os
+from pathlib import Path
+
+from mmlm.conversation import MAX_LENGTH, read_manifest, write_example
+
+
+def parse_options():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--example", type=Path, help="create a synthetic example in a new directory and exit")
+    mode.add_argument("--manifest", type=Path, help="local conversation JSONL instead of voidful/mmlm_test")
+    parser.add_argument("--check", action="store_true", help="validate --manifest without model loading or training")
+    args = parser.parse_args()
+    if args.check and args.manifest is None:
+        parser.error("--check requires --manifest FILE")
+    try:
+        if args.example is not None:
+            filename = write_example(args.example)
+            print(f"Wrote {filename} (synthetic shapes and silence only).")
+            parser.exit()
+        if args.check:
+            count = sum(1 for _ in read_manifest(args.manifest))
+            print(f"Validated {count} conversation(s). No model loaded or training started.")
+            parser.exit()
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    return args
+
+
+# Exit from help and data-only commands before importing the training stack.
+if __name__ == "__main__":
+    options = parse_options()
+
+import numpy as np
 import torch
 from torch.utils.data import Dataset
-from transformers import Trainer, TrainingArguments
-import wandb
-from datasets import load_dataset
-from mmlm.model import MMLMConfig, MMLM
 from mmlm.utility import load_audio_to_tensor
-import numpy as np
 
 # ========================
 # Global Configuration
 # ========================
 WANDB_PROJECT_NAME = "mmlm-conv"
 WANDB_API_KEY = os.environ.get("WANDB_API_KEY")
-DATASET = load_dataset("voidful/mmlm_test")['train']
+DATASET_NAME = "voidful/mmlm_test"
 LM_MODEL_NAME = "voidful/SmolLM2-360M-Instruct-Whisper"
 OUTPUT_DIR = "./mmlm-conv-training"
 MODEL_SAVE_PATH = "./mmlm-conv-model"
@@ -29,7 +59,6 @@ LOGGING_STEPS = 1
 SAVE_TOTAL_LIMIT = 3
 GRADIENT_CHECKPOINTING = True
 PAD_VALUE = 0.0
-MAX_LENGTH = 8192
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -38,6 +67,7 @@ logger = logging.getLogger(__name__)
 
 def initialize_wandb():
     """Initialize Weights and Biases for tracking experiments."""
+    import wandb
     wandb.login(key=WANDB_API_KEY)
     wandb.init(
         project=WANDB_PROJECT_NAME,
@@ -60,12 +90,12 @@ class CustomDataset(Dataset):
         return len(self.data)
 
     def __getitem__(self, idx):
-        entry = self.data
-        audio_path = entry[idx]["user_audio_path"]
+        entry = self.data[idx]
+        audio_path = entry["user_audio_path"]
         audio_tensor = load_audio_to_tensor(audio_path)[0]
-        audio_unit = np.array(entry[idx]["machine_unit"])
-        x_vector = entry[idx]["x-vector"]
-        text_with_pad = entry[idx]["text_with_pad"]
+        audio_unit = np.array(entry["machine_unit"])
+        x_vector = entry["x-vector"]
+        text_with_pad = entry["text_with_pad"]
 
         user_text_with_pad = text_with_pad[0]
         machine_text_with_pad = text_with_pad[1]
@@ -84,12 +114,11 @@ class CustomDataset(Dataset):
         input_audio_unit = matrix_with_bos_eos[:, :-1]
         target_audio_unit = matrix_with_bos_eos[:, 1:]
 
-
         return {
-            "input_values": torch.tensor(audio_tensor),
+            "input_values": audio_tensor,
             "speaker_codecs": torch.tensor(input_audio_unit),
             "speaker_codec_labels": torch.tensor(target_audio_unit),
-            "speaker_embs": torch.tensor(x_vector[1]),
+            "speaker_embs": torch.as_tensor(x_vector[1], dtype=torch.float32).reshape(1, -1),
             "speaker_texts": self.tokenizer(machine_text_with_pad, add_special_tokens=False, return_tensors="pt")[
                 "input_ids"],
             "listener_texts": self.tokenizer(user_text_with_pad, add_special_tokens=False, return_tensors="pt")[
@@ -123,26 +152,37 @@ def compute_metrics(pred):
     return {"loss": loss_fn(torch.tensor(pred_logits), torch.tensor(labels)).item()}
 
 
-def main():
-    # Initialize WandB if in main process
-    if int(os.environ.get("LOCAL_RANK", "0")) == 0:
+def within_length(row):
+    # machine_unit is indexed by codec head, then by time.
+    units = row["machine_unit"]
+    return len(units) > 0 and 0 < len(units[0]) <= MAX_LENGTH
+
+
+def main(manifest=None):
+    from datasets import Dataset as HFDataset, load_dataset
+
+    if manifest is None:
+        data = load_dataset(DATASET_NAME)["train"]
+    else:
+        data = HFDataset.from_list(list(read_manifest(manifest)))
+    logger.info(f"Loaded {len(data)} samples from dataset.")
+    data = data.filter(within_length)
+    if len(data) < 2:
+        raise ValueError("Training needs at least two usable rows for the train/eval split. "
+                         "Use --check to validate a single example.")
+    logger.info(f"Filtered dataset to {len(data)} samples.")
+
+    from transformers import Trainer, TrainingArguments
+    from mmlm.model import MMLMConfig, MMLM
+
+    use_wandb = manifest is None and int(os.environ.get("LOCAL_RANK", "0")) == 0
+    if use_wandb:
         initialize_wandb()
 
-    # Load model and tokenizer
     config = MMLMConfig(lm_model_name=LM_MODEL_NAME)
     model = MMLM(config)
     tokenizer = model.tokenizer
     logger.info("Model and tokenizer loaded.")
-
-    # data = DATASET
-    # train_dataset = CustomDataset(data.select([46]), tokenizer)
-    # eval_dataset = CustomDataset(data.select([46]), tokenizer)
-
-    # Load dataset
-    data = DATASET
-    logger.info(f"Loaded {len(data)} samples from dataset.")
-    data = data.filter(lambda x: len(x["machine_unit"]) <= MAX_LENGTH)
-    logger.info(f"Filtered dataset to {len(data)} samples.")
 
     # Split dataset
     data = data.train_test_split(test_size=TRAIN_TEST_SPLIT_RATIO, seed=42)
@@ -155,7 +195,7 @@ def main():
     # Define training arguments
     training_args = TrainingArguments(
         output_dir=OUTPUT_DIR,
-        evaluation_strategy="epoch",
+        eval_strategy="epoch",
         logging_strategy="steps",
         logging_steps=LOGGING_STEPS,
         save_strategy="epoch",
@@ -167,7 +207,7 @@ def main():
         gradient_accumulation_steps=GRADIENT_ACCUMULATION_STEPS,
         bf16=USE_BF16,
         fp16=USE_FP16,
-        report_to="wandb",
+        report_to="wandb" if manifest is None else "none",
         run_name=f"{WANDB_PROJECT_NAME}-training",
         load_best_model_at_end=False,
         gradient_checkpointing=GRADIENT_CHECKPOINTING,
@@ -196,8 +236,10 @@ def main():
     logger.info(f"Model and tokenizer saved to '{MODEL_SAVE_PATH}'.")
 
     # Finalize WandB
-    wandb.finish()
+    if use_wandb:
+        import wandb
+        wandb.finish()
 
 
 if __name__ == "__main__":
-    main()
+    main(options.manifest)
