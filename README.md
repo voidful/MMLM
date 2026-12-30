@@ -9,6 +9,8 @@ rejects non-empty `image`, `images`, `image_path`, `image_paths` and
 `image_url` fields with the line number. Empty placeholders such as
 `"images": []` and metadata such as `"id": "42"` are allowed.
 
+[Python package](setup.py) · [Dependencies](requirements.txt) · [Tests](tests)
+
 ## Try one conversation locally
 
 From a checkout, choose a new directory. These two commands need only Python
